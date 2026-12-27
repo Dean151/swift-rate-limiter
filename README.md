@@ -35,7 +35,7 @@ Limit logins, API keys or expensive endpoints, in Swift.
 ```swift
 dependencies: [
     .package(
-        url: "https://github.com/Dean151/swift-rate-limiter.git", from: "0.1.0",
+        url: "https://github.com/Dean151/swift-rate-limiter.git", from: "0.2.0",
         traits: ["Valkey", "Vapor"]
     ),
 ],
