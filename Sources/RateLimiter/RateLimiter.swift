@@ -38,6 +38,9 @@
 ///
 /// Limiters can share a storage. Those with the same policy also share their
 /// keys, so start keys with what they limit, such as `login:`.
+///
+/// Storages keep keys as they are. Never put a secret in a key, such as a
+/// password or an API token: use the identifier of its owner.
 public struct RateLimiter: Sendable {
     public let policy: RateLimitPolicy
     private let storage: any RateLimitStorage
@@ -52,20 +55,38 @@ public struct RateLimiter: Sendable {
     /// - Parameters:
     ///   - key: Who or what to limit.
     ///   - cost: The tokens to consume. Give expensive operations a higher cost.
-    /// - Throws: ``RateLimitError`` if the cost can never be accepted, or an
-    ///   error of the storage. Being over the limit is not an error.
+    /// - Throws: ``RateLimitError`` if the cost can never be accepted or if the
+    ///   storage fails, or a `CancellationError`. Being over the limit is not
+    ///   an error.
     @discardableResult
     public func consume(_ key: String, cost: Int = 1) async throws -> RateLimitResult {
         guard (1...policy.limit).contains(cost) else {
             throw RateLimitError.invalidCost(cost, limit: policy.limit)
         }
-        return try await storage.consume(cost, for: storageKey(key), policy: policy)
+        return try await withStorage {
+            try await $0.consume(cost, for: storageKey(key), policy: policy)
+        }
     }
 
     /// Gives its whole limit back to `key`, for example after a successful
     /// login.
+    ///
+    /// - Throws: ``RateLimitError/storageUnavailable(_:)`` if the storage
+    ///   fails, or a `CancellationError`.
     public func reset(_ key: String) async throws {
-        try await storage.reset(storageKey(key))
+        try await withStorage { try await $0.reset(storageKey(key)) }
+    }
+
+    private func withStorage<Result: Sendable>(
+        _ body: (any RateLimitStorage) async throws -> Result
+    ) async throws -> Result {
+        do {
+            return try await body(storage)
+        } catch {
+            // Clients have their own errors for this, but it is not a failure.
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw RateLimitError.storageUnavailable(error)
+        }
     }
 
     private func storageKey(_ key: String) -> String {
@@ -73,16 +94,23 @@ public struct RateLimiter: Sendable {
     }
 }
 
-public enum RateLimitError: Error, Sendable, Equatable {
+/// Why a limiter could not answer.
+///
+/// Descriptions never contain keys, so they can be logged.
+public enum RateLimitError: Error, Sendable {
     /// The cost is not positive, or is above the limit of the policy: waiting
     /// would not help.
     case invalidCost(Int, limit: Int)
+    /// The storage failed, with its own error. Nobody knows whether the key is
+    /// over its limit: refuse, or let through what can do without a limit.
+    case storageUnavailable(any Error)
 }
 
 extension RateLimitError: CustomStringConvertible {
     public var description: String {
         switch self {
         case .invalidCost(let cost, let limit): "The cost must be between 1 and \(limit), not \(cost)"
+        case .storageUnavailable(let error): "The storage failed with \(type(of: error))"
         }
     }
 }

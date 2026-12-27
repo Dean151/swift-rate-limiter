@@ -48,10 +48,12 @@ extension RateLimitResult {
 /// left.
 ///
 /// ```swift
-/// router.group("api").add(middleware: RateLimitMiddleware(limiter) { request, context in
-///     request.headers[.authorization].map { "api:\($0)" }
+/// router.group("api").add(middleware: RateLimitMiddleware(limiter) { _, context in
+///     context.identity.map { "api:\($0.id)" }
 /// })
 /// ```
+///
+/// Keys are stored as they are, so never use a token or another secret.
 ///
 /// When a route throws, the response is made outside of the middleware, without
 /// the `RateLimit` headers.

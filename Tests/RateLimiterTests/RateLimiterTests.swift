@@ -42,6 +42,16 @@ private final class ManualClock: Clock, @unchecked Sendable {
     func sleep(until deadline: Instant, tolerance: Duration?) async throws { now = max(now, deadline) }
 }
 
+private struct StorageError: Error, CustomStringConvertible {
+    var description: String { "failed for secret" }
+}
+
+private struct FailingStorage: RateLimitStorage {
+    var error: any Error
+    func consume(_ cost: Int, for key: String, policy: RateLimitPolicy) async throws -> RateLimitResult { throw error }
+    func reset(_ key: String) async throws { throw error }
+}
+
 private let policies: [RateLimitPolicy] = [
     .fixedWindow(limit: 7, per: .milliseconds(100)),
     .slidingWindow(limit: 7, per: .milliseconds(100)),
@@ -105,9 +115,41 @@ private let policies: [RateLimitPolicy] = [
 
     @Test(arguments: [-1, 0, 4]) func refusesImpossibleCosts(cost: Int) async throws {
         let limiter = limiter(.fixedWindow(limit: 3, per: .seconds(1)))
-        await #expect(throws: RateLimitError.invalidCost(cost, limit: 3)) {
+        let error = await #expect(throws: RateLimitError.self) {
             try await limiter.consume("a", cost: cost)
         }
+        guard case .invalidCost(cost, limit: 3) = error else {
+            Issue.record("Unexpected error: \(String(describing: error))")
+            return
+        }
+    }
+
+    @Test func wrapsStorageErrors() async throws {
+        let limiter = RateLimiter(
+            policy: .fixedWindow(limit: 1, per: .seconds(1)), storage: FailingStorage(error: StorageError())
+        )
+        for operation in [{ _ = try await limiter.consume("secret") }, { try await limiter.reset("secret") }] {
+            let error = try #require(await #expect(throws: RateLimitError.self) { try await operation() })
+            guard case .storageUnavailable(let underlying) = error else {
+                Issue.record("Unexpected error: \(error)")
+                continue
+            }
+            #expect(underlying is StorageError)
+            #expect(!error.description.contains("secret"))
+        }
+    }
+
+    @Test func cancellationIsNotAStorageFailure() async {
+        let policy = RateLimitPolicy.fixedWindow(limit: 1, per: .seconds(1))
+        await #expect(throws: CancellationError.self) {
+            try await RateLimiter(policy: policy, storage: FailingStorage(error: CancellationError())).consume("a")
+        }
+        // Clients may report a cancellation with an error of their own.
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await RateLimiter(policy: policy, storage: FailingStorage(error: StorageError())).consume("a")
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
     }
 
     @Test func policiesDoNotShareTheirState() async throws {

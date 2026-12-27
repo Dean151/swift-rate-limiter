@@ -39,9 +39,11 @@ extension RateLimitResult {
 ///
 /// ```swift
 /// let api = app.grouped(RateLimitMiddleware(limiter) { req in
-///     req.headers.bearerAuthorization.map { "api:\($0.token)" }
+///     req.auth.get(User.self)?.id.map { "api:\($0)" }
 /// })
 /// ```
+///
+/// Keys are stored as they are, so never use a token or another secret.
 ///
 /// When a route throws, the response is made by another middleware, without the
 /// `RateLimit` headers.

@@ -77,12 +77,33 @@ guard result.isAccepted else {
 - A rejected attempt consumes nothing.
 - `consume(key, cost: 10)` consumes several tokens at once.
 - `reset(key)` gives the whole limit back, for example after a successful login.
-- Being over the limit is not an error, but an unreachable storage is:
-  `consume` throws, and you choose whether to let the request through.
+- Being over the limit is not an error, but a failing storage is: `consume`
+  throws `RateLimitError.storageUnavailable`.
 
 Limiters can share a storage. Those with the same policy also share their keys,
 so start keys with what they limit, such as `login:`. Changing a policy starts
 again from zero.
+
+**Never put a secret in a key**, such as a password or an API token: storages
+keep keys as they are. Use the identifier of its owner.
+
+### When the storage fails
+
+You choose what to do with requests that cannot be counted. To let them through:
+
+```swift
+do {
+    let result = try await searches.consume("search:\(userID)")
+    guard result.isAccepted else {
+        throw TooManyRequests(retryAfter: result.retryAfter)
+    }
+} catch RateLimitError.storageUnavailable(let error) {
+    logger.error("Searches are not limited", metadata: ["error": "\(error)"])
+}
+```
+
+For logins, let the error through instead: an outage must not allow guessing
+passwords. The middlewares always do so, and the request fails.
 
 ## Policies
 
@@ -155,7 +176,7 @@ load it, call `consume`, and save it, in a transaction or a lock.
 import RateLimiterVapor
 
 let api = app.grouped(RateLimitMiddleware(limiter) { req in
-    req.headers.bearerAuthorization.map { "api:\($0.token)" }
+    req.auth.get(User.self)?.id.map { "api:\($0)" }
 })
 ```
 
@@ -164,13 +185,13 @@ let api = app.grouped(RateLimitMiddleware(limiter) { req in
 ```swift
 import RateLimiterHummingbird
 
-router.group("api").add(middleware: RateLimitMiddleware(limiter) { request, context in
-    request.headers[.authorization].map { "api:\($0)" }
+router.group("api").add(middleware: RateLimitMiddleware(limiter) { _, context in
+    context.identity.map { "api:\($0.id)" }
 })
 ```
 
-Return `nil` to let a request through without limiting it: here, anonymous
-requests are not limited.
+Add them after the middleware that authenticates. Return `nil` to let a request
+through without limiting it: here, anonymous requests are not limited.
 
 To limit by IP address, make sure you use the one of the client and not of your
 proxy. Only trust `X-Forwarded-For` if your proxy sets it, or clients can choose
